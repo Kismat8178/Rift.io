@@ -82,6 +82,10 @@ b,strong{font-weight:800}
 .tile{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 .tile b{display:block;font-size:20px;margin-top:2px}
 .tile small{color:var(--mut);font-size:10px;letter-spacing:.12em;font-weight:700}
+.room-code-box{display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(52,232,242,.08);border:1px solid rgba(52,232,242,.35);border-radius:12px;padding:10px 14px;margin:10px 0}
+.room-code-val{font-size:24px;font-weight:900;letter-spacing:.24em;color:var(--cy)}
+.room-roster{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.roster-row{display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,.04);border-radius:8px;padding:7px 10px;font-size:12px}
 .skin,.abl{background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:12px;padding:8px 6px;text-align:center;font-size:11px;font-weight:700;display:flex;flex-direction:column;align-items:center;gap:4px;position:relative}
 .skin canvas{width:52px;height:52px}
 .skin.sel,.abl.sel{border-color:var(--cy);background:rgba(52,232,242,.08)}
@@ -95,7 +99,7 @@ b,strong{font-weight:800}
 .tog{width:46px;height:26px;border-radius:13px;background:rgba(255,255,255,.12);border:0;position:relative;transition:background .15s;flex:none}
 .tog::after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:transform .15s}
 .tog.on{background:var(--cy)}.tog.on::after{transform:translateX(20px);background:#04141a}
-.seg{display:flex;background:rgba(255,255,255,.06);border-radius:9px;padding:3px;flex:none}
+.seg{display:flex;background:rgba(255,255,255,.06);border-radius:9px;padding:3px;flex:none;flex-wrap:wrap}
 .seg button{background:transparent;border:0;padding:6px 10px;border-radius:7px;font-size:12px;font-weight:700;color:var(--mut)}
 .seg button.on{background:var(--cy);color:#04141a}
 input[type=range]{width:130px;accent-color:var(--cy)}
@@ -285,7 +289,7 @@ input[type=range]{width:130px;accent-color:var(--cy)}
       <button class="btn sm" data-act="sheet:how">How to play</button>
     </div>
   </div>
-  <div class="mfoot">RIFT.IO · v1.1 · FIREBASE MULTIPLAYER</div>
+  <div class="mfoot">RIFT.IO · v1.2 · FIREBASE MULTIPLAYER</div>
 </div>
 
 <div id="sheet" class="hide"><div class="card" id="sheetCard"></div></div>
@@ -370,6 +374,12 @@ const MODES={
  endless:{name:'Endless',full:'Endless Challenge',desc:'<b>Survive escalating waves.</b> Smarter rivals, faster storms, one life. How far can you go?',bots:4,respawn:true,time:0},
  practice:{name:'Practice',full:'Practice Mode',desc:'<b>Train freely.</b> Complete drills, trigger any event, tune the bots. Nothing is saved.',bots:4,respawn:true,time:0}
 };
+const ROOM_MODES={
+ onev1:{name:'1v1 Duel',baseMode:'classic',maxPlayers:2,bots:0,label:'1v1 DUEL (NO BOTS)'},
+ classic:{name:'Classic',baseMode:'classic',maxPlayers:6,bots:0,label:'CLASSIC ROOM'},
+ territory:{name:'Territory',baseMode:'territory',maxPlayers:6,bots:0,label:'TERRITORY ROOM'},
+ endless:{name:'Endless',baseMode:'endless',maxPlayers:4,bots:0,label:'ENDLESS ROOM'}
+};
 const BOT_NAMES=['Nyx','Vesper','Kairo','Zeph','Orbit','Lumen','Halcyon','Rhea','Vanta','Echo','Drift','Sable','Ion','Qubit','Nimbus','Astra','Cinder','Mirage'];
 const PERSONALITIES=[
  {key:'harvester',label:'Harvester',expand:.3,greed:1,aggr:.15,defend:.3,dash:.45,caution:.75,maxTrail:34},
@@ -411,10 +421,26 @@ function levelInfo(xp){let l=1,rem=xp;while(rem>=xpForLevel(l)&&l<99){rem-=xpFor
 const playerLevel=()=>Save.data.vip?99:levelInfo(Save.data.xp).level;
 
 const Net={
- roomRef:null,roomCode:'',queueRef:null,queueTimer:null,queueSecs:0,
+ roomRef:null,roomCode:'',roomMode:'onev1',isHost:false,lobbyList:[],
+ queueRef:null,queueMode:'onev1',queueTimer:null,queueSecs:0,
  inMatch:false,lastSync:0,peers:new Map(),
  genCode(){return String(Math.floor(100000+Math.random()*900000))},
  status(msg){const el=$('mpStatus');if(el)el.textContent=msg},
+ setRoomMode(m){if(ROOM_MODES[m]){this.roomMode=m;ui.openSheet('mp')}},
+ setQueueMode(m){if(ROOM_MODES[m]){this.queueMode=m;ui.openSheet('mp')}},
+ copyCode(){
+  if(!this.roomCode)return;
+  const code=this.roomCode;
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+   navigator.clipboard.writeText(code).then(()=>ui.toast('Copied code '+code,'ach',2000)).catch(()=>this.fallbackCopy(code));
+  }else this.fallbackCopy(code);
+ },
+ fallbackCopy(code){
+  try{
+   const ta=document.createElement('textarea');ta.value=code;document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();
+   ui.toast('Copied code '+code,'ach',2000);
+  }catch(e){ui.toast('Room code: '+code,'',2600)}
+ },
  bindPublicChat(el){
   if(!db||!el)return;
   const ref=db.ref('riftio_public_chat').limitToLast(40);
@@ -450,60 +476,149 @@ const Net={
   if(!db||!this.roomRef||!txt)return;
   this.roomRef.child('chat').push({name:Save.data.name||'Player',vip:!!Save.data.vip,text:txt.slice(0,80),ts:Date.now()});
  },
+ watchLobby(){
+  if(!this.roomRef)return;
+  this.roomRef.child('lobby').off();
+  this.roomRef.child('lobby').on('value',snap=>{
+   const v=snap.val()||{};
+   this.lobbyList=Object.values(v);
+   if(ui.sheetName==='mp'&&!ui.el.sheet.classList.contains('hide'))ui.renderLobbyBox();
+   const rm=ROOM_MODES[this.roomMode]||ROOM_MODES.onev1;
+   this.roomRef.once('value',rs=>{
+    const r=rs.val();
+    if(r&&r.status==='playing'&&!this.inMatch)this.launchRoomMatch(this.roomMode);
+    else if(this.isHost&&r&&r.status==='waiting'&&this.lobbyList.length>=2&&this.roomMode==='onev1'){
+     this.roomRef.update({status:'playing'});
+     this.launchRoomMatch('onev1');
+    }else if(this.isHost&&r&&r.status==='waiting'&&this.lobbyList.length>=rm.maxPlayers){
+     this.roomRef.update({status:'playing'});
+     this.launchRoomMatch(this.roomMode);
+    }
+   });
+  });
+  this.roomRef.child('status').on('value',snap=>{
+   if(snap.val()==='playing'&&!this.inMatch)this.launchRoomMatch(this.roomMode);
+  });
+ },
  createRoom(){
   if(!db)return this.status('Firebase unavailable offline.');
-  const code=this.genCode();this.roomCode=code;
+  this.leaveQueue(false);
+  const code=this.genCode();this.roomCode=code;this.isHost=true;
   this.roomRef=db.ref('riftio_rooms/'+code);
   this.roomRef.onDisconnect().remove();
-  this.roomRef.set({status:'waiting',host:Save.data.uid,mode:Save.data.mode,created:Date.now()});
-  this.status('Room '+code+' created! Starting...');
-  this.joinRoom(code,true);
+  const rm=ROOM_MODES[this.roomMode]||ROOM_MODES.onev1;
+  this.roomRef.set({status:'waiting',host:Save.data.uid,roomMode:this.roomMode,mode:rm.baseMode,maxPlayers:rm.maxPlayers,created:Date.now()});
+  this.roomRef.child('lobby/'+Save.data.uid).set({uid:Save.data.uid,name:Save.data.name||'Player',ready:true});
+  this.roomRef.child('lobby/'+Save.data.uid).onDisconnect().remove();
+  this.watchLobby();
+  ui.openSheet('mp');
+  this.status('Waiting for opponent in '+rm.name+'...');
  },
- joinRoom(code,isCreator){
+ joinRoom(code){
   if(!db)return this.status('Firebase unavailable offline.');
   code=String(code||'').trim();
   if(code.length!==6)return this.status('Enter a valid 6-digit room code.');
-  this.roomCode=code;this.roomRef=db.ref('riftio_rooms/'+code);
+  this.leaveQueue(false);
+  this.roomCode=code;this.isHost=false;
+  this.roomRef=db.ref('riftio_rooms/'+code);
   this.roomRef.once('value',snap=>{
-   if(!snap.exists()&&!isCreator)return this.status('Room not found.');
-   const mode=(snap.val()&&snap.val().mode)||Save.data.mode;
-   this.inMatch=true;
-   this.bindRoomChat();
-   this.subscribePeers();
-   ui.closeSheet();
-   game.startMatch(mode==='practice'?'classic':mode,true);
-   ui.toast('Joined room '+code,'ach',3000);
+   if(!snap.exists())return this.status('Room not found.');
+   const r=snap.val();
+   const rmKey=(r&&r.roomMode&&ROOM_MODES[r.roomMode])?r.roomMode:'onev1';
+   this.roomMode=rmKey;
+   const lobbyRef=this.roomRef.child('lobby');
+   lobbyRef.once('value',ls=>{
+    const cur=ls.val()||{};
+    const count=Object.keys(cur).length;
+    const maxP=(r&&r.maxPlayers)||ROOM_MODES[rmKey].maxPlayers;
+    if(count>=maxP&&!cur[Save.data.uid])return this.status('Room is full ('+count+'/'+maxP+').');
+    lobbyRef.child(Save.data.uid).set({uid:Save.data.uid,name:Save.data.name||'Player',ready:true});
+    lobbyRef.child(Save.data.uid).onDisconnect().remove();
+    this.watchLobby();
+    if(r.status==='playing'||rmKey==='onev1'){
+     this.roomRef.update({status:'playing'});
+     this.launchRoomMatch(rmKey);
+    }else{
+     ui.openSheet('mp');
+     this.status('Joined room '+code+' — waiting for host to start.');
+    }
+   });
   });
+ },
+ startRoomNow(){
+  if(!this.roomRef)return;
+  this.roomRef.update({status:'playing'});
+  this.launchRoomMatch(this.roomMode);
+ },
+ leaveRoomLobby(){
+  if(this.roomRef){
+   this.roomRef.child('lobby/'+Save.data.uid).remove();
+   this.roomRef.child('lobby').off();
+   this.roomRef.child('status').off();
+   if(this.isHost)this.roomRef.remove();
+   this.roomRef=null;
+  }
+  this.roomCode='';this.isHost=false;this.lobbyList=[];
+  ui.openSheet('mp');
+ },
+ launchRoomMatch(rmKey){
+  if(this.inMatch)return;
+  const rm=ROOM_MODES[rmKey]||ROOM_MODES.onev1;
+  this.inMatch=true;
+  this.bindRoomChat();
+  this.subscribePeers();
+  ui.closeSheet();
+  game.startMatch(rm.baseMode,true,rmKey);
+  ui.toast('Joined '+rm.name+' · Room '+this.roomCode,'ach',3000);
  },
  joinQueue(){
   if(!db)return this.status('Firebase unavailable offline.');
   if(this.queueRef){this.leaveQueue();return}
-  this.queueSecs=0;this.status('Searching queue... 0s');
+  const qMode=this.queueMode;
+  const rm=ROOM_MODES[qMode]||ROOM_MODES.onev1;
+  this.queueSecs=0;this.status('Waiting in '+rm.name+' queue... 0s');
   const btn=$('btnQueue');if(btn)btn.textContent='Leave Queue';
   const qRoot=db.ref('riftio_queue');
   qRoot.once('value',snap=>{
    let match=null;
-   snap.forEach(ch=>{const v=ch.val();if(!match&&v&&v.uid!==Save.data.uid&&v.status==='searching')match={key:ch.key,val:v}});
+   snap.forEach(ch=>{
+    const v=ch.val();
+    if(!match&&v&&v.uid!==Save.data.uid&&v.status==='searching'&&(v.queueMode||'onev1')===qMode)match={key:ch.key,val:v};
+   });
    if(match){
     const code=this.genCode();
-    db.ref('riftio_rooms/'+code).set({status:'playing',mode:'classic',created:Date.now()});
-    qRoot.child(match.key).update({status:'matched',roomCode:code});
+    db.ref('riftio_rooms/'+code).set({status:'playing',roomMode:qMode,mode:rm.baseMode,maxPlayers:rm.maxPlayers,created:Date.now()});
+    qRoot.child(match.key).update({status:'matched',roomCode:code,roomMode:qMode});
     this.leaveQueue(true);
-    this.joinRoom(code,false);
+    this.roomCode=code;this.roomMode=qMode;this.isHost=false;
+    this.roomRef=db.ref('riftio_rooms/'+code);
+    this.roomRef.child('lobby/'+Save.data.uid).set({uid:Save.data.uid,name:Save.data.name||'Player',ready:true});
+    this.roomRef.child('lobby/'+Save.data.uid).onDisconnect().remove();
+    this.launchRoomMatch(qMode);
    }else{
-    this.queueRef=qRoot.push({uid:Save.data.uid,name:Save.data.name||'Player',status:'searching',ts:Date.now()});
+    this.queueRef=qRoot.push({uid:Save.data.uid,name:Save.data.name||'Player',queueMode:qMode,status:'searching',ts:Date.now()});
     this.queueRef.onDisconnect().remove();
     this.queueRef.on('value',qs=>{
-     const v=qs.val();if(v&&v.status==='matched'&&v.roomCode){const rc=v.roomCode;this.leaveQueue(true);this.joinRoom(rc,false)}
+     const v=qs.val();
+     if(v&&v.status==='matched'&&v.roomCode){
+      const rc=v.roomCode,qm=v.roomMode||qMode;
+      this.leaveQueue(true);
+      this.roomCode=rc;this.roomMode=qm;this.isHost=true;
+      this.roomRef=db.ref('riftio_rooms/'+rc);
+      this.roomRef.onDisconnect().remove();
+      this.roomRef.child('lobby/'+Save.data.uid).set({uid:Save.data.uid,name:Save.data.name||'Player',ready:true});
+      this.roomRef.child('lobby/'+Save.data.uid).onDisconnect().remove();
+      this.launchRoomMatch(qm);
+     }
     });
-    this.queueTimer=setInterval(()=>{this.queueSecs++;this.status('Searching queue... '+this.queueSecs+'s')},1000);
+    this.queueTimer=setInterval(()=>{this.queueSecs++;this.status('Waiting in '+rm.name+' queue... '+this.queueSecs+'s')},1000);
    }
   });
  },
  leaveQueue(matched){
   clearInterval(this.queueTimer);this.queueTimer=null;
   if(this.queueRef){this.queueRef.off();if(!matched)this.queueRef.remove();this.queueRef=null}
-  const btn=$('btnQueue');if(btn)btn.textContent='Join Random Queue';
+  const btn=$('btnQueue');if(btn)btn.textContent='Join Waiting Queue';
  },
  subscribePeers(){
   if(!this.roomRef)return;
@@ -540,8 +655,17 @@ const Net={
   });
  },
  leaveMatch(){
-  if(this.roomRef){this.roomRef.child('players/'+Save.data.uid).remove();this.roomRef.child('players').off();this.roomRef.child('chat').off();this.roomRef=null}
-  this.peers.clear();this.inMatch=false;this.roomCode='';
+  if(this.roomRef){
+   this.roomRef.child('players/'+Save.data.uid).remove();
+   this.roomRef.child('lobby/'+Save.data.uid).remove();
+   this.roomRef.child('players').off();
+   this.roomRef.child('lobby').off();
+   this.roomRef.child('status').off();
+   this.roomRef.child('chat').off();
+   if(this.isHost)this.roomRef.remove();
+   this.roomRef=null;
+  }
+  this.peers.clear();this.lobbyList=[];this.inMatch=false;this.roomCode='';this.isHost=false;
   $('gameChatBox').classList.add('hide');
  }
 };
@@ -1212,7 +1336,7 @@ class Game{
   this.cv=cv;this.ctx=cv.getContext('2d',{alpha:false});this.input=inp;
   this.view={w:innerWidth,h:innerHeight,dpr:1,pw:1,ph:1};
   this.cam=new Camera();this.ps=new Particles();
-  this.state='menu';this.paused=false;this.attract=true;this.mode='attract';this.cfg=MODES.classic;this.t=0;this.slowT=0;this.slowScale=1;
+  this.state='menu';this.paused=false;this.attract=true;this.mode='attract';this.roomMode='';this.cfg=MODES.classic;this.t=0;this.slowT=0;this.slowScale=1;
   this.perf={acc:0,n:0,level:0,fps:60,low:0};
   this.hurtFlash=0;this.flash=0;this.creatures=[];this.byId=[];this.player=null;this.spectate=null;this.specT=0;
   this.zone={on:false,x:W/2,y:W/2,r:3000,dps:12};this.phases=[];this.r0=3000;this.zoneWarn=0;this.zoneIdx=-1;
@@ -1295,15 +1419,16 @@ class Game{
   if(c.ctrl&&c.ctrl.plan){c.ctrl.plan.length=0;c.ctrl.state='forage';c.ctrl.goal=null;c.ctrl.thinkT=rnd(0.1,0.5)}
   if(c.isPlayer){Sfx.spawn();this.hurtFlash=0}
  }
- startMatch(mode,isOnline){
-  this.attract=false;this.reset(mode);
+ startMatch(mode,isOnline,roomMode){
+  this.attract=false;this.roomMode=isOnline?(roomMode||mode):'';this.reset(mode);
   const s=Save.data;let skin=SKINS.find(k=>k.id===s.skin)||SKINS[0];if(skin.lv>playerLevel()&&!s.vip)skin=SKINS[0];
   const p=new Creature(1,(s.name||'You').slice(0,12),{shape:skin.shape,c:skin.c,a:skin.a},true);
   p.ctrl=new PlayerController(this.input);
   p.abilities=(mode==='practice'||s.vip)?ABILITY_ORDER.slice():ABILITY_ORDER.filter(k=>ABILITIES[k].lv<=playerLevel());
   p.ability=p.abilities.includes(s.ability)?s.ability:'pulse';
   this.creatures.push(p);this.byId[1]=p;this.player=p;this.place(p);
-  const n=isOnline?4:this.cfg.bots;for(let i=0;i<n;i++){const b=this.addBot();this.place(b);if(mode==='practice')b.ctrl.skill=0.3}
+  const n=isOnline?0:this.cfg.bots;
+  for(let i=0;i<n;i++){const b=this.addBot();this.place(b);if(mode==='practice')b.ctrl.skill=0.3}
   this.state='playing';this.paused=false;this.cam.x=p.x;this.cam.y=p.y;this.cam.zoom=0.5;
   if(s.stats.games<3&&mode!=='practice'){
    const touch=this.input.touchMode;
@@ -1319,7 +1444,7 @@ class Game{
   if(ui)ui.onMatchStart();
  }
  startAttract(){
-  this.attract=true;this.reset('attract');this.state='menu';this.paused=false;
+  this.attract=true;this.roomMode='';this.reset('attract');this.state='menu';this.paused=false;
   for(let i=0;i<8;i++){const b=this.addBot();this.place(b)}
   this.zones.target=6;this.spectate=this.creatures[0];this.specT=8;this.applyPerf();
  }
@@ -2154,7 +2279,7 @@ class UI{
    case 'snd':this.toggleSound();break;
    case 'pause':game.togglePause(true);break;
    case 'resume':Sfx.ui();game.togglePause(false);break;
-   case 'restart':Sfx.ui();this.hideEl('pause');this.hideEl('over');game.paused=false;game.startMatch(game.mode==='attract'?Save.data.mode:game.mode,Net.inMatch);break;
+   case 'restart':Sfx.ui();this.hideEl('pause');this.hideEl('over');game.paused=false;game.startMatch(game.mode==='attract'?Save.data.mode:game.mode,Net.inMatch,Net.roomMode);break;
    case 'menu':Sfx.ui();this.hideEl('pause');this.hideEl('over');game.quitToMenu();break;
    case 'skin':{const s=SKINS.find(x=>x.id===p[1]);if(s&&(s.lv<=playerLevel()||Save.data.vip)){Save.data.skin=s.id;Save.save();Sfx.ui();this.openSheet('custom');this.refreshMenu()}else Sfx.no();break}
    case 'abil':{const ab=ABILITIES[p[1]];if(ab&&(ab.lv<=playerLevel()||Save.data.vip)){Save.data.ability=p[1];Save.save();Sfx.ui();this.openSheet('custom')}else Sfx.no();break}
@@ -2172,9 +2297,14 @@ class UI{
     }
     break;
    }
+   case 'rmode':Sfx.ui();Net.setRoomMode(p[1]);break;
+   case 'qmode':Sfx.ui();Net.setQueueMode(p[1]);break;
    case 'mpqueue':Net.joinQueue();break;
    case 'mpcreate':Net.createRoom();break;
    case 'mpjoin':Net.joinRoom($('mpCode')?.value);break;
+   case 'mpcopy':Net.copyCode();break;
+   case 'mpstart':Net.startRoomNow();break;
+   case 'mpleave':Net.leaveRoomLobby();break;
    case 'sendpub':{const i=$('pubChatInp');if(i&&i.value.trim()){Net.sendPublicChat(i.value.trim());i.value=''}break}
    case 'gchat':$('gameChatBox').classList.toggle('hide');break;
    case 'sendgchat':{const i=$('gChatInp');if(i&&i.value.trim()){Net.sendRoomChat(i.value.trim());i.value=''}break}
@@ -2235,166 +2365,174 @@ class UI{
   Progress.dailyRoll();e.dailyDot.classList.toggle('hide',!!D.daily.done);
   this.updateSoundIcons();
  }
+ renderLobbyBox(){
+  const box=$('mpLobbyBox');if(!box)return;
+  if(!Net.roomRef||!Net.roomCode){box.innerHTML='';return}
+  const rm=ROOM_MODES[Net.roomMode]||ROOM_MODES.onev1;
+  const list=Net.lobbyList.length?Net.lobbyList:[{name:Save.data.name||'Player',ready:true}];
+  box.innerHTML='<div class="tile" style="margin:10px 0">'
+   +'<div style="display:flex;justify-content:space-between;align-items:center"><small>ACTIVE ROOM · '+rm.name.toUpperCase()+'</small><small>'+list.length+' / '+rm.maxPlayers+'</small></div>'
+   +'<div class="room-code-box"><span class="room-code-val">'+esc(Net.roomCode)+'</span><button class="btn pri sm" data-act="mpcopy">Copy Code</button></div>'
+   +'<div class="room-roster">'+list.map(p=>'<div class="roster-row"><b>'+esc(p.name||'Player')+'</b><span style="color:var(--cy)">Ready</span></div>').join('')+'</div>'
+   +'<div class="btns" style="margin-top:8px"><button class="btn pri" data-act="mpstart">Start Match</button><button class="btn warn" data-act="mpleave">Leave Room</button></div>'
+   +'</div>';
+ }
  openSheet(name){
   this.sheetName=name;const c=this.el.sheetCard;let h='';
   const head=t=>'<div class="sh"><h2>'+t+'</h2><button class="x" data-act="close" aria-label="Close">✕</button></div>';
   const D=Save.data,S=D.settings,lv=playerLevel();
   if(name==='mp'){
+   const qSeg=Object.keys(ROOM_MODES).map(k=>'<button class="'+(Net.queueMode===k?'on':'')+'" data-act="qmode:'+k+'">'+ROOM_MODES[k].name+'</button>').join('');
+   const rSeg=Object.keys(ROOM_MODES).map(k=>'<button class="'+(Net.roomMode===k?'on':'')+'" data-act="rmode:'+k+'">'+ROOM_MODES[k].name+'</button>').join('');
    h=head('MULTIPLAYER')
-   +'<div class="tile" style="margin:10px 0"><small>MATCHMAKING</small><p style="font-size:12px;color:var(--mut);margin:4px 0 10px">Queue up against other online players in real time.</p><button class="btn pri" id="btnQueue" data-act="mpqueue" style="width:100%">'+(Net.queueRef?'Leave Queue':'Join Random Queue')+'</button></div>'
-   +'<div class="tile"><small>PRIVATE ROOMS</small><input class="inp" id="mpCode" maxlength="6" placeholder="Enter 6-digit room code" style="margin:8px 0"><div class="btns" style="margin-top:4px"><button class="btn" data-act="mpcreate">Create Room</button><button class="btn pri" data-act="mpjoin">Join Room</button></div></div>'
-   +'<p id="mpStatus" style="text-align:center;font-size:12px;color:var(--cy);margin-top:10px">'+(db?'Connected to Firebase':'Offline mode')+'</p>';
+   +'<div class="tile" style="margin:10px 0"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><small>WAITING QUEUE</small><div class="seg">'+qSeg+'</div></div>'
+   +'<p style="font-size:12px;color:var(--mut);margin:8px 0">Fair 1v1 queues pair you with 1 real rival (no bot inflation). Team modes fill up to their room cap.</p>'
+   +'<button class="btn pri" id="btnQueue" style="width:100%" data-act="mpqueue">'+(Net.queueRef?'Leave Queue':'Join Waiting Queue')+'</button></div>'
+   +'<div class="tile" style="margin:10px 0"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><small>CREATE PRIVATE ROOM</small><div class="seg">'+rSeg+'</div></div>'
+   +'<button class="btn" style="width:100%;margin-top:8px" data-act="mpcreate">Create '+ROOM_MODES[Net.roomMode].name+' Room</button></div>'
+   +'<div id="mpLobbyBox"></div>'
+   +'<div class="tile" style="margin:10px 0"><small>JOIN BY ROOM CODE</small>'
+   +'<div style="display:flex;gap:8px;margin-top:8px"><input class="inp" id="mpCode" maxlength="6" placeholder="6-digit room code" inputmode="numeric"><button class="btn pri" data-act="mpjoin">Join</button></div></div>'
+   +'<div id="mpStatus" style="font-size:12px;color:var(--cy);margin-top:8px;text-align:center">'+(db?'Connected to Firebase Realtime DB':'Offline mode')+'</div>';
   }else if(name==='pubchat'){
-   h=head('PUBLIC CHAT')+'<div class="chat-log" id="pubChatLog"></div><div class="chat-row"><input class="inp" id="pubChatInp" maxlength="80" placeholder="Say hello to everyone..."><button class="btn pri sm" data-act="sendpub">Send</button></div>';
+   h=head('PUBLIC CHAT')
+   +'<div class="chat-log" id="pubChatLog"></div>'
+   +'<div class="chat-row"><input class="inp" id="pubChatInp" maxlength="80" placeholder="Say something to everyone..."><button class="btn pri" data-act="sendpub">Send</button></div>';
   }else if(name==='profile'){
-   h=head('PROFILE & LOGIN')
-   +'<div class="tile" style="display:flex;align-items:center;gap:12px;margin-bottom:10px"><canvas id="profSkin" width="80" height="80" style="width:56px;height:56px"></canvas><div><b style="font-size:18px">'+esc(D.name||'Player')+(D.vip?' ★':'')+'</b><small style="color:var(--cy)">LEVEL '+lv+(D.vip?' · ALL SKINS & ABILITIES UNLOCKED':'')+'</small></div></div>'
-   +'<h3>ACCOUNT LOGIN</h3><div class="grid g2"><input class="inp" id="lgUser" placeholder="Username" value="'+esc(D.name||'')+'"><input class="inp" id="lgPass" type="password" placeholder="Password"></div>'
-   +'<div class="btns"><button class="btn pri" data-act="login">Login</button></div>';
+   h=head('ACCOUNT & VIP')
+   +'<div class="tile" style="margin:10px 0"><small>SIGNED IN AS</small><b style="font-size:18px">'+esc(D.name||'Guest')+(D.vip?' · VIP':'')+'</b></div>'
+   +'<div class="grid" style="gap:8px"><input class="inp" id="lgUser" placeholder="Username" value="'+esc(D.name||'')+'"><input class="inp" id="lgPass" type="password" placeholder="Password (VIP only)">'
+   +'<button class="btn pri" data-act="login">Sign In</button></div>';
   }else if(name==='custom'){
-   h=head('CUSTOMIZE')+'<h3>CREATURE · LEVEL '+lv+'</h3><div class="grid g4">'+SKINS.map(s=>{const lk=s.lv>lv&&!D.vip;return '<button class="skin '+(D.skin===s.id?'sel':'')+(lk?' lock':'')+'" data-act="skin:'+s.id+'"><canvas width="104" height="104" data-skin="'+s.id+'"></canvas>'+s.name+'<small>'+(lk?'Unlocks at LV '+s.lv:(D.skin===s.id?'Equipped':'Unlocked'))+'</small></button>'}).join('')+'</div>'
-   +'<h3>ABILITY LOADOUT</h3><div class="grid g2">'+ABILITY_ORDER.map(k=>{const a=ABILITIES[k],lk=a.lv>lv&&!D.vip;return '<button class="abl '+(D.ability===k?'sel':'')+(lk?' lock':'')+'" data-act="abil:'+k+'"><b>'+a.name+'</b><small>'+a.desc+'</small><small style="color:var(--cy)">'+(lk?'Unlocks at LV '+a.lv:'Cooldown '+a.cd+'s')+'</small></button>'}).join('')+'</div>'
-   +'<div class="btns"><button class="btn sm" data-act="sheet:profile">Profile & VIP Login</button></div>'
-   +'<p style="color:var(--mut);font-size:12px;margin:12px 0 0">Swap abilities mid-match with the ↻ button or Q.</p>';
+   h=head('CUSTOMIZE')+'<h3>CORE SKIN</h3><div class="grid g4">';
+   for(const s of SKINS){const lk=s.lv>lv&&!D.vip,sel=D.skin===s.id;h+='<button class="skin'+(sel?' sel':'')+(lk?' lock':'')+'" data-act="skin:'+s.id+'"><canvas data-skin="'+s.id+'" width="88" height="88"></canvas><span>'+s.name+'</span><small>'+(sel?'Equipped':lk?'LV '+s.lv:'Unlocked')+'</small></button>'}
+   h+='</div><h3>ABILITY</h3><div class="grid g2">';
+   for(const k of ABILITY_ORDER){const a=ABILITIES[k],lk=a.lv>lv&&!D.vip,sel=D.ability===k;h+='<button class="abl'+(sel?' sel':'')+(lk?' lock':'')+'" data-act="abil:'+k+'"><span>'+a.name+'</span><small>'+a.desc+'</small><small style="color:'+(sel?'var(--cy)':'var(--mut)')+'">'+(sel?'Equipped':lk?'LV '+a.lv:'CD '+a.cd+'s')+'</small></button>'}
+   h+='</div>';
   }else if(name==='board'){
-   const L=LeaderboardService.fetch(this.lbTab);
-   h=head('LEADERBOARD')+'<div class="tabs">'+['classic','territory','endless'].map(k=>'<button class="'+(this.lbTab===k?'on':'')+'" data-act="lb:'+k+'">'+MODES[k].name+'</button>').join('')+'</div>'
-   +'<div>'+L.map((r,i)=>'<div class="lb '+(r.ai?'ai':'me')+'"><span class="rk">'+(i+1)+'</span><span class="nm">'+esc(r.n)+(r.ai?'<em>AI RIVAL</em>':'')+'</span><span class="sc">'+fmt(r.s)+'</span></div>').join('')+'</div>'
-   +'<p style="color:var(--mut);font-size:12px;margin:12px 0 0">Local board — best runs on this device. Beat the AI rivals to climb.</p>';
+   const tabs=['classic','territory','endless'].map(m=>'<button class="'+(this.lbTab===m?'on':'')+'" data-act="lb:'+m+'">'+MODES[m].name+'</button>').join('');
+   const rows=LeaderboardService.fetch(this.lbTab);
+   h=head('LEADERBOARD')+'<div class="tabs">'+tabs+'</div><div style="margin-bottom:8px;font-size:11px;color:var(--mut)">Personal best: <b style="color:var(--cy)">'+fmt(D.best[this.lbTab]||0)+'</b></div>';
+   h+=rows.map((r,i)=>'<div class="lb'+(r.ai?' ai':'')+(r.n===D.name&&!r.ai?' me':'')+'"><span class="rk">'+(i+1)+'</span><span class="nm">'+esc(r.n)+(r.ai?'<em>BOT</em>':'')+'</span><span class="sc">'+fmt(r.s)+'</span></div>').join('');
   }else if(name==='stats'){
-   const s=D.stats,li=levelInfo(D.xp);
-   const t=(l,v)=>'<div class="tile"><small>'+l+'</small><b>'+v+'</b></div>';
-   h=head('STATISTICS')+'<div class="grid g3">'+t('LEVEL',D.vip?'99 ★':li.level)+t('TOTAL XP',fmt(D.xp))+t('MATCHES',fmt(s.games))+t('WINS',fmt(s.wins))+t('ELIMINATIONS',fmt(s.kills))+t('DEATHS',fmt(s.deaths))+t('TRAILS SEVERED',fmt(s.cuts))+t('ENERGY',fmt(s.energy))+t('LAND CAPTURED',fmt(s.cells))+t('DASHES',fmt(s.dashes))+t('BEST COMBO','x'+fmt(s.bestCombo))+t('PRISMS',fmt(s.prisms))+t('EVENTS WEATHERED',fmt(s.events))+t('TIME PLAYED',fmtTime(s.time))+t('LONGEST RUN',fmtTime(s.longest))+'</div>'
-   +'<h3>PERSONAL BESTS</h3><div class="grid g3">'+['classic','territory','endless'].map(k=>t(MODES[k].name.toUpperCase(),fmt(D.best[k]||0))).join('')+'</div>'
-   +'<h3>ACHIEVEMENTS · '+ACHIEVEMENTS.filter(a=>D.ach[a.id]).length+' / '+ACHIEVEMENTS.length+'</h3><div class="grid g2">'+ACHIEVEMENTS.map(a=>'<div class="ach '+(D.ach[a.id]?'done':'')+'"><div class="bd">'+(D.ach[a.id]?'★':'🔒')+'</div><div><b>'+a.name+'</b><small>'+a.desc+'</small></div></div>').join('')+'</div>';
+   const st=D.stats,li=levelInfo(D.xp);
+   const T=[['GAMES',st.games],['WINS',st.wins],['ELIMINATIONS',st.kills],['TRAIL CUTS',st.cuts],['ENERGY',fmt(st.energy)],['LAND CAPTURED',fmt(st.cells)],['BEST COMBO','x'+(1+(st.bestCombo-1)*0.04).toFixed(1)],['TIME PLAYED',fmtTime(st.time)],['LONGEST RUN',fmtTime(st.longest)],['PRISMS',st.prisms],['ABILITIES',st.abilities],['LEVEL',D.vip?'99 ★':li.level]];
+   h=head('STATS')+'<div class="grid g4" style="margin-top:10px">'+T.map(x=>'<div class="tile"><small>'+x[0]+'</small><b>'+x[1]+'</b></div>').join('')+'</div>';
+   h+='<h3>ACHIEVEMENTS ('+Object.keys(D.ach).length+'/'+ACHIEVEMENTS.length+')</h3><div class="grid g2">';
+   for(const a of ACHIEVEMENTS){const ok=!!D.ach[a.id];h+='<div class="ach'+(ok?' done':'')+'"><div class="bd">'+(ok?'✓':'·')+'</div><div><b>'+a.name+'</b><small>'+a.desc+'</small></div></div>'}
+   h+='</div>';
   }else if(name==='daily'){
-   Progress.dailyRoll();const def=Progress.dailyDef(),val=Math.min(def.target,Math.floor(Progress.dailyValue(null))),pct=val/def.target*100;
-   h=head('DAILY CHALLENGE')+'<div class="tile" style="margin-top:8px"><small>'+Progress.today()+'</small><div class="big" style="font-size:22px;margin:6px 0 12px">'+def.text+'</div><div class="bar"><i style="width:'+pct+'%;background:'+(D.daily.done?'var(--or)':'var(--cy)')+'"></i></div><div style="display:flex;justify-content:space-between;margin-top:8px;font-size:12px;color:var(--mut)"><span>'+val+' / '+def.target+'</span><span>'+(D.daily.done?'COMPLETE ✓':'Reward +300 XP')+'</span></div></div>'
-   +'<div class="grid g2" style="margin-top:8px"><div class="tile"><small>STREAK</small><b>'+(D.daily.streak||0)+' day'+((D.daily.streak||0)===1?'':'s')+'</b></div><div class="tile"><small>RESETS</small><b>at midnight</b></div></div>'
-   +'<p style="color:var(--mut);font-size:12px">Progress counts in Classic, Territory and Endless. A new challenge appears every day, based on your device date.</p><div class="btns"><button class="btn pri" data-act="dailyplay">PLAY NOW</button></div>';
+   const def=Progress.dailyDef(),cur=Math.min(def.target,Progress.dailyValue(game.state==='playing'?game.M:null)),D=D.daily;
+   h=head('DAILY CHALLENGE')+'<div class="tile" style="margin:10px 0"><small>TODAY</small><b style="font-size:17px;margin-top:4px">'+def.text+'</b><div class="bar" style="margin-top:10px"><i style="width:'+(cur/def.target*100)+'%"></i></div><div style="display:flex;justify-content:space-between;margin-top:6px;font-size:12px;color:var(--mut)"><span>'+cur+' / '+def.target+'</span><span>'+(D.done?'Completed · +300 XP':'Reward: 300 XP')+'</span></div></div>';
+   h+='<div class="grid g2"><div class="tile"><small>STREAK</small><b>'+(D.streak||0)+' days</b></div><div class="tile"><small>RESETS IN</small><b id="dReset"></b></div></div>';
+   h+='<div class="btns"><button class="btn pri" data-act="dailyplay">'+(D.done?'Play Again':'Play to Complete')+'</button></div>';
   }else if(name==='settings'){
-   const tog=(l,sub,k)=>'<div class="row"><span>'+l+'<small>'+sub+'</small></span><button class="tog '+(S[k]?'on':'')+'" data-act="set:'+k+'" aria-label="'+l+'"></button></div>';
-   const seg=(l,sub,k,o)=>'<div class="row"><span>'+l+'<small>'+sub+'</small></span><div class="seg">'+o.map(x=>'<button class="'+(S[k]===x[0]?'on':'')+'" data-act="set:'+k+':'+x[0]+'">'+x[1]+'</button>').join('')+'</div></div>';
-   h=head('SETTINGS')+tog('Sound','Master mute for all effects','sound')
-   +'<div class="row"><span>Volume</span><input type="range" id="volRange" min="0" max="100" value="'+Math.round(S.vol*100)+'"></div>'
-   +tog('Screen shake','Camera feedback on impacts','shake')+tog('Haptics','Vibration on supported phones','haptics')
-   +tog('Mouse steering','Desktop: the creature follows your cursor','mouse')
-   +seg('Quality','Auto lowers effects if FPS drops','quality',[['auto','Auto'],['low','Low'],['high','High']])
-   +seg('AI difficulty','Applies to new matches','difficulty',[['easy','Easy'],['normal','Normal'],['hard','Hard']])
-   +tog('Show FPS','Performance counter in match','fps')
-   +'<div class="row"><span>Reset progress<small>Deletes XP, stats, unlocks and boards</small></span>'+(this.confirmReset?'<button class="btn sm warn" data-act="reset2">CONFIRM RESET</button>':'<button class="btn sm" data-act="reset1">Reset</button>')+'</div>';
+   const seg=(k,opts)=>'<div class="seg">'+opts.map(o=>'<button class="'+(S[k]===o[0]?'on':'')+'" data-act="set:'+k+':'+o[0]+'">'+o[1]+'</button>').join('')+'</div>';
+   const tog=(k,t,sub)=>'<div class="row"><span>'+t+(sub?'<small>'+sub+'</small>':'')+'</span><button class="tog'+(S[k]?' on':'')+'" data-act="set:'+k+'"></button></div>';
+   h=head('SETTINGS')
+   +tog('sound','Sound','Web Audio synthesizer')
+   +'<div class="row"><span>Volume</span><input id="volRange" type="range" min="0" max="100" value="'+Math.round(S.vol*100)+'"></div>'
+   +tog('shake','Screen shake','Impact and capture feedback')
+   +tog('haptics','Vibration','Mobile tactile pulses')
+   +tog('mouse','Steer with cursor','Move toward pointer without holding a button')
+   +tog('fps','FPS counter','Show frame rate during matches')
+   +'<div class="row"><span>Bot difficulty</span>'+seg('difficulty',[['easy','Easy'],['normal','Normal'],['hard','Hard']])+'</div>'
+   +'<div class="row"><span>Graphics</span>'+seg('quality',[['auto','Auto'],['high','High'],['low','Low']])+'</div>'
+   +'<div class="btns">'+(this.confirmReset?'<button class="btn warn" data-act="reset2">Confirm: erase all progress</button>':'<button class="btn warn" data-act="reset1">Reset progress</button>')+'</div>';
   }else if(name==='how'){
-   const dot=c=>'<span class="dot-c" style="background:'+c+'"></span>';
    h=head('HOW TO PLAY')+'<div class="how">'
-   +'<h3>GOAL</h3><p>Become the most powerful entity in the rift. Collect energy, claim land, and eliminate rivals.</p>'
-   +'<h3>CONTROLS</h3><p><b>Phone:</b> drag anywhere on the left half to steer. Right side: <b>DASH</b> and <b>ABILITY</b> (↻ swaps ability).</p><p><b>Desktop:</b> <span class="k">WASD</span>/<span class="k">Arrows</span> move · <span class="k">Space</span> dash · <span class="k">E</span> ability · <span class="k">Q</span> swap · hold mouse to steer · right-click dash · <span class="k">P</span> pause · <span class="k">M</span> mute.</p>'
-   +'<h3>TERRITORY</h3><p>Your tinted land heals you fast, boosts speed, recharges cooldowns, trickles energy and magnetizes energy. Step off it and you draw a <b>trail</b>. Return to your land and <b>everything enclosed becomes yours</b> — even rival land.</p><p><b>The risk:</b> if anyone touches your trail, you are destroyed. Cut theirs the same way. The trail flashes orange when a rival is near it.</p>'
-   +'<h3>ENERGY & COMBO</h3><p>'+dot('#34e8f2')+'Flux · '+dot('#a06bff')+'Umbra · '+dot('#ff9540')+'Surge. Chain pickups within 3s to build a multiplier. Collect <b>all three colors</b> in one chain for a <b>PRISM</b>: Overdrive (speed), Magnet, or Phase (half damage, uncuttable trail). Energy raises your core <b>Tier</b>: bigger body, more integrity.</p>'
-   +'<h3>DASH & ABILITIES</h3><p>Dash rams rivals for damage and knocks energy loose. Abilities unlock by level: <b>Pulse</b> (knockback shockwave), <b>Aegis</b> (invulnerability & uncuttable trail), <b>Vortex</b> (pulls energy), <b>Rift Step</b> (gapless blink), <b>Nova</b> (claims a circle of land).</p>'
-   +'<h3>RIFT ZONES & EVENTS</h3><p>'+dot('#34e8f2')+'<b>Slipstream</b> speeds you up · '+dot('#a06bff')+'<b>Bloom</b> feeds energy · '+dot('#ff9540')+'<b>Scar</b> burns integrity for rich energy · '+dot('#4d86ff')+'<b>Resonance</b> cools abilities fast. Events warn with a countdown: <b>Energy Rain</b>, <b>Gravity Shift</b>, <b>Shrinking Zone</b>, <b>Double Energy</b>, <b>Rift Eruption</b>.</p>'
-   +'<h3>MODES</h3><p><b>Classic:</b> last alive as the storm closes. <b>Territory:</b> 3 minutes or 50% land; respawns drop your land. <b>Endless:</b> escalating waves. <b>Practice:</b> drills, invulnerability, and event/bot tools.</p>'
+   +'<p><span class="k">WASD</span> / <span class="k">ARROWS</span> or left joystick to steer. Leave your territory to draw a trail; return to <b>capture</b> everything enclosed.</p>'
+   +'<p><b>Severing:</b> touch a rival’s trail to destroy them. Protect yours — anyone crossing it ends your run.</p>'
+   +'<p><span class="k">SPACE</span> / DASH rams rivals for damage. <span class="k">E</span> / ABILITY triggers your special move; <span class="k">Q</span> swaps unlocked abilities.</p>'
+   +'<p><b>Prisms:</b> collect <span class="dot-c" style="background:#34e8f2"></span><span class="dot-c" style="background:#a06bff"></span><span class="dot-c" style="background:#ff9540"></span> in one chain for Overdrive, Magnet, or Phase.</p>'
+   +'<p><b>Rift Zones:</b> <span class="dot-c" style="background:#34e8f2"></span>Slipstream speeds you up · <span class="dot-c" style="background:#a06bff"></span>Bloom swells energy · <span class="dot-c" style="background:#4d86ff"></span>Resonance recharges abilities · <span class="dot-c" style="background:#ff9540"></span>Scar burns HP for rich orbs.</p>'
    +'</div>';
   }
-  c.innerHTML=h;c.scrollTop=0;this.showEl('sheet');
-  c.querySelectorAll('canvas[data-skin]').forEach(cv=>{const s=SKINS.find(x=>x.id===cv.dataset.skin);drawSkinPreview(cv,s,s.lv>lv&&!D.vip)});
+  c.innerHTML=h;this.showEl('sheet');c.scrollTop=0;
+  if(name==='custom')c.querySelectorAll('canvas[data-skin]').forEach(cv=>{const s=SKINS.find(x=>x.id===cv.dataset.skin);drawSkinPreview(cv,s,s.lv>lv&&!D.vip)});
   if(name==='pubchat')Net.bindPublicChat($('pubChatLog'));
-  if(name==='profile'){const ps=$('profSkin');if(ps)drawSkinPreview(ps,SKINS.find(s=>s.id===D.skin)||SKINS[0],false)}
+  if(name==='mp')this.renderLobbyBox();
+  if(name==='daily'){const n=new Date(),t=new Date(n.getFullYear(),n.getMonth(),n.getDate()+1);$('dReset').textContent=fmtTime((t-n)/1000)}
  }
- closeSheet(){this.hideEl('sheet');this.confirmReset=false}
- showPause(on){if(on){this.showEl('pause');this.renderPause()}else this.hideEl('pause')}
+ closeSheet(){this.confirmReset=false;this.hideEl('sheet')}
+ showPause(on){
+  if(!on){this.hideEl('pause');return}
+  this.renderPause();this.showEl('pause');
+ }
  renderPause(){
-  const g=game,S=Save.data.settings,m=MODES[g.mode]||MODES.classic;
-  let h='<div class="sh"><h2>PAUSED</h2><button class="x" data-act="resume" aria-label="Resume">✕</button></div><div style="color:var(--mut);font-size:12px;margin-bottom:10px">'+m.full+(Net.inMatch?' · ROOM '+Net.roomCode:'')+'</div>'
-  +'<div class="btns"><button class="btn pri" data-act="resume">RESUME</button><button class="btn" data-act="restart">RESTART</button><button class="btn warn" data-act="menu">QUIT TO MENU</button></div>'
-  +'<div class="row" style="margin-top:12px"><span>Sound</span><button class="tog '+(S.sound?'on':'')+'" data-act="snd"></button></div>';
+  const g=game,m=MODES[g.mode]||MODES.classic,S=Save.data.settings;
+  let h='<h2>PAUSED</h2><div class="lbl" style="margin-top:4px">'+m.full.toUpperCase()+(Net.inMatch?' · '+ROOM_MODES[Net.roomMode].name.toUpperCase()+' · ROOM '+Net.roomCode:'')+'</div>';
   if(g.mode==='practice'){
-   const pm=g.practice;
-   h+='<h3>PRACTICE TOOLS</h3><div class="row"><span>Player invulnerable</span><button class="tog '+(pm.invincible?'on':'')+'" data-act="pinv"></button></div>'
-   +'<div class="row"><span>No cooldowns</span><button class="tog '+(pm.noCd?'on':'')+'" data-act="pcd"></button></div>'
-   +'<div class="row"><span>Rivals</span><div class="seg">'+[['active','Active'],['passive','Passive'],['off','Off']].map(x=>'<button class="'+(pm.bots===x[0]?'on':'')+'" data-act="pb:'+x[0]+'">'+x[1]+'</button>').join('')+'</div></div>'
-   +'<h3>TRIGGER EVENT</h3><div class="btns" style="margin-top:6px">'+Object.keys(EVENTS).map(k=>'<button class="btn sm" data-act="ev:'+k+'">'+EVENTS[k].name+'</button>').join('')+'<button class="btn sm" data-act="burst">ENERGY BURST</button></div>';
+   const p=g.practice;
+   h+='<h3>PRACTICE TOOLS</h3><div class="btns" style="margin-top:0">'
+   +'<button class="btn sm'+(p.invincible?' pri':'')+'" data-act="pinv">Invincible: '+(p.invincible?'ON':'OFF')+'</button>'
+   +'<button class="btn sm'+(p.noCd?' pri':'')+'" data-act="pcd">No cooldowns: '+(p.noCd?'ON':'OFF')+'</button></div>';
+   h+='<div class="row"><span>Rivals</span><div class="seg">'+['active','passive','off'].map(x=>'<button class="'+(p.bots===x?'on':'')+'" data-act="pb:'+x+'">'+x[0].toUpperCase()+x.slice(1)+'</button>').join('')+'</div></div>';
+   h+='<div class="row"><span>Trigger event</span><div class="seg">'+Object.keys(EVENTS).map(k=>'<button data-act="ev:'+k+'">'+EVENTS[k].name.split(' ')[0]+'</button>').join('')+'</div></div>';
+   h+='<div class="btns" style="margin-top:8px"><button class="btn sm" data-act="burst">Spawn energy burst</button></div>';
   }
+  h+='<div class="btns"><button class="btn pri" data-act="resume">Resume</button><button class="btn" data-act="snd">'+(S.sound?'Mute':'Unmute')+'</button><button class="btn" data-act="restart">Restart</button><button class="btn warn" data-act="menu">Quit to menu</button></div>';
   this.el.pauseCard.innerHTML=h;
  }
  showOver(sum){
-  const M=sum.M,D=Save.data,li=levelInfo(D.xp),lv=playerLevel();
-  const title=sum.mode==='classic'?(M.win?'VICTORY':('#'+M.placement+' OF '+(game.creatures.length))):sum.mode==='territory'?(sum.result==='dominate'?'DOMINION':(M.win?'VICTORY':'DEFEAT')):('WAVE '+M.wave);
-  const sub=sum.result==='dead'?M.cause:sum.result==='dominate'?'Held 50% of the arena':sum.result==='time'?'Time expired':(M.win?'Last entity standing':'');
-  const tile=(l,v)=>'<div class="tile"><small>'+l+'</small><b>'+v+'</b></div>';
-  let h='<div style="text-align:center"><div class="big" style="color:'+(M.win?'var(--cy)':'var(--tx)')+'">'+title+'</div>'+(sub?'<div style="color:var(--mut);font-size:13px;margin-top:4px">'+esc(sub)+'</div>':'')+'</div>'
-  +'<div class="grid g3" style="margin-top:14px">'+tile('SCORE',fmt(sum.score)+(sum.newBest?' <span style="color:var(--or);font-size:11px">BEST</span>':''))+tile('PEAK ENERGY',fmt(game.player.peak))+tile('ELIMINATIONS',M.kills)+tile('LAND CAPTURED',M.cells)+tile('BEST COMBO','x'+M.bestCombo)+tile('SURVIVED',fmtTime(M.time))+'</div>'
-  +'<div class="tile" style="margin-top:8px"><div style="display:flex;justify-content:space-between;font-size:12px"><b>+'+sum.xp+' XP</b><span>'+(D.vip?'LV 99 ★':'LV '+li.level)+'</span></div><div class="bar thin" style="margin-top:6px"><i style="width:'+(D.vip?100:li.cur/li.need*100)+'%"></i></div></div>';
-  if(sum.rank)h+='<div class="toast" style="position:static;margin-top:8px;opacity:1">Ranked #'+sum.rank+' on the '+MODES[sum.mode].name+' leaderboard</div>';
-  sum.ach.forEach(a=>{h+='<div class="toast ach" style="position:static;margin-top:8px;opacity:1">Achievement: '+a.name+' · +50 XP</div>'});
-  sum.skins.forEach(s=>{h+='<div class="toast" style="position:static;margin-top:8px;opacity:1">Unlocked skin: '+s.name+'</div>'});
-  sum.abils.forEach(a=>{h+='<div class="toast" style="position:static;margin-top:8px;opacity:1">Unlocked ability: '+a.name+'</div>'});
-  if(sum.standings){
-   h+='<h3>STANDINGS</h3>';
-   sum.standings.slice(0,6).forEach((s,i)=>{h+='<div class="lb '+(s.me?'me':'')+'"><span class="rk">'+(i+1)+'</span><span class="nm">'+esc(s.name)+'</span><span class="sc">'+(sum.mode==='territory'?s.pct.toFixed(1)+'%':fmt(s.val))+'</span></div>'});
-  }
-  h+='<div class="btns"><button class="btn pri" data-act="restart">PLAY AGAIN</button><button class="btn" data-act="sheet:board">LEADERBOARD</button><button class="btn" data-act="menu">MENU</button></div>';
-  this.el.overCard.innerHTML=h;this.el.overCard.scrollTop=0;this.showEl('over');
- }
- feed(html){
-  const f=this.el.feed,d=document.createElement('div');d.innerHTML=html;f.appendChild(d);
-  while(f.children.length>4)f.removeChild(f.firstChild);
-  setTimeout(()=>{if(d.parentNode)d.remove()},4500);
+  const M=sum.M,c=this.el.overCard,title=sum.mode==='territory'?(M.win?'TERRITORY CLAIMED':'TIME UP'):(M.win?'VICTORY':'ELIMINATED');
+  let h='<div class="lbl">'+MODES[sum.mode].full.toUpperCase()+'</div><div class="big">'+title+'</div>';
+  if(M.cause&&!M.win)h+='<div style="color:var(--mut);margin-top:2px">'+esc(M.cause)+'</div>';
+  if(sum.newBest)h+='<div style="color:var(--or);font-weight:800;font-size:12px;letter-spacing:.14em;margin-top:6px">NEW PERSONAL BEST</div>';
+  const T=[['SCORE',fmt(sum.score)],['RANK',sum.rank?'#'+sum.rank:'—'],['PEAK LAND',M.peakPct.toFixed(1)+'%'],['ELIMINATIONS',M.kills],['ENERGY',fmt(M.energy)],['SURVIVED',fmtTime(M.time)]];
+  h+='<div class="grid g3" style="margin-top:12px">'+T.map(x=>'<div class="tile"><small>'+x[0]+'</small><b>'+x[1]+'</b></div>').join('')+'</div>';
+  const li=levelInfo(Save.data.xp);
+  h+='<div style="margin-top:12px;font-size:12px;color:var(--mut)">+'+sum.xp+' XP · '+(Save.data.vip?'LV 99 ★':'LV '+li.level)+'</div><div class="bar" style="margin-top:4px"><i style="width:'+(Save.data.vip?100:li.cur/li.need*100)+'%"></i></div>';
+  if(sum.skins.length||sum.abils.length)h+='<div style="margin-top:10px;color:var(--cy);font-size:12px;font-weight:700">Unlocked: '+sum.skins.map(s=>s.name+' skin').concat(sum.abils.map(a=>a.name)).join(', ')+'</div>';
+  if(sum.ach.length)h+='<div style="margin-top:8px;color:var(--or);font-size:12px;font-weight:700">Achievements: '+sum.ach.map(a=>a.name).join(', ')+'</div>';
+  if(sum.standings)h+='<h3>FINAL STANDINGS</h3>'+sum.standings.slice(0,5).map((s,i)=>'<div class="lb'+(s.me?' me':'')+'"><span class="rk">'+(i+1)+'</span><span class="nm">'+esc(s.name)+'</span><span class="sc">'+(sum.mode==='territory'?s.pct.toFixed(1)+'%':fmt(s.val))+'</span></div>').join('');
+  h+='<div class="btns"><button class="btn pri" data-act="restart">Play again</button><button class="btn" data-act="menu">Menu</button></div>';
+  c.innerHTML=h;this.showEl('over');
  }
  updateHud(){
-  const g=game,p=g.player,e=this.el;if(!p||g.state==='menu')return;
-  e.hEn.textContent=fmt(p.energy);e.hTier.textContent=p.tier;
-  const t0=TIERS[p.tier-1]||0,t1=TIERS[p.tier]||t0+2000;
-  e.hTierBar.style.width=(clamp((p.peak-t0)/(t1-t0),0,1)*100)+'%';
-  const hp=p.alive?clamp(p.hp/p.maxHp,0,1):0;e.hHp.style.width=(hp*100)+'%';e.hHpW.classList.toggle('low',hp<0.35);
+  const g=game,p=g.player,e=this.el;if(!p)return;
+  e.hTier.textContent=p.tier;e.hEn.textContent=fmt(p.energy);
+  const t0=TIERS[p.tier-1]||0,t1=TIERS[p.tier]||t0+1000;e.hTierBar.style.width=clamp((p.energy-t0)/(t1-t0)*100,0,100)+'%';
+  const hpr=clamp(p.hp/p.maxHp,0,1);e.hHp.style.width=(hpr*100)+'%';e.hHpW.classList.toggle('low',hpr<0.35);
   if(p.combo>1&&p.comboT>0){
-   e.hCombo.classList.remove('hide');e.cMult.textContent='x'+Math.min(3,1+(p.combo-1)*0.04).toFixed(1);
-   e.cCount.textContent=p.combo+' CHAIN';e.cBar.style.width=(clamp(p.comboT/COMBO_WINDOW,0,1)*100)+'%';
-   const ps=e.cPips.children;for(let i=0;i<3;i++)ps[i].classList.toggle('on',!!((p.mask>>i)&1));
+   e.hCombo.classList.remove('hide');e.cMult.textContent='x'+Math.min(3,1+(p.combo-1)*0.04).toFixed(1);e.cCount.textContent=p.combo+' CHAIN';
+   e.cBar.style.width=(p.comboT/COMBO_WINDOW*100)+'%';const ps=e.cPips.children;for(let i=0;i<3;i++)ps[i].classList.toggle('on',!!((p.comboMask||p.mask)&(1<<i)));
    e.cBonus.textContent=p.bonus?(BONUS_INFO[p.bonus].n+' '+p.bonusT.toFixed(1)+'s'):'';
   }else e.hCombo.classList.add('hide');
-  if(p.zoneKey){const z=ZONE_TYPES[p.zoneKey];e.hZone.classList.remove('hide');e.hZone.textContent=z.name.toUpperCase()+' · '+z.tip;e.hZone.style.color=z.col}
-  else e.hZone.classList.add('hide');
-  let info='';
-  if(Net.inMatch)info='ROOM <b>'+Net.roomCode+'</b> · ';
-  if(g.mode==='classic')info+='ALIVE <b>'+g.creatures.filter(c=>c.alive).length+'</b> · <b>'+fmtTime(g.t)+'</b>';
-  else if(g.mode==='territory')info+='<b>'+fmtTime(Math.max(0,g.cfg.time-g.t))+'</b> · <b>'+g.terr.pct(1).toFixed(1)+'%</b>';
-  else if(g.mode==='endless')info+='WAVE <b>'+g.wave+'</b> · <b>'+fmtTime(g.t)+'</b>';
-  else info+='PRACTICE · <b>'+fmtTime(g.t)+'</b>';
-  e.hInfo.innerHTML=info;
-  const st=g.standings().slice(0,5),bh=st.map((s,i)=>'<div class="'+(s.me?'me':'')+'"><span>'+(i+1)+'. '+esc(s.name)+'</span><span>'+(g.mode==='territory'?s.pct.toFixed(1)+'%':fmt(s.val))+'</span></div>').join('');
-  if(bh!==this.lastBoard){e.hBoard.innerHTML=bh;this.lastBoard=bh}
-  const cd=(b,r,tot)=>{const on=r<=0.01;b.classList.toggle('ready',on);b.firstElementChild.style.setProperty('--p',(on?0:r/tot*100)+'%')};
-  cd(e.bDash,p.dashCd,DASH_CD);const ab=ABILITIES[p.ability];e.abName.textContent=ab.name.toUpperCase();cd(e.bAbil,p.abilityCd,ab.cd);
-  const bi=g.bannerInfo;
-  if(bi){e.banner.classList.remove('hide');e.banner.style.setProperty('--bc',bi.col);e.banner.classList.toggle('pulse',bi.phase==='warn'&&bi.t<2.5);e.banner.innerHTML='<span>'+bi.name+'</span><em>'+Math.ceil(bi.t)+'</em><small>'+bi.tip+'</small>'}
-  else e.banner.classList.add('hide');
-  const ds=g.status;
-  if(ds){e.dyn.classList.remove('hide');e.dyn.style.color=ds.col;e.dyn.innerHTML=ds.txt+(ds.sub?'<small>'+ds.sub+'</small>':'')}
-  else e.dyn.classList.add('hide');
-  e.warnFrame.classList.toggle('on',g.mode==='classic'&&g.zoneWarn>0&&g.zoneWarn<4);
+  if(p.zoneKey){const z=ZONE_TYPES[p.zoneKey];e.hZone.textContent=z.name.toUpperCase()+' · '+z.tip;e.hZone.style.color=z.col;e.hZone.classList.remove('hide')}else e.hZone.classList.add('hide');
   if(g.mode==='practice'){
-   const dh=DRILLS.map(d=>'<div class="d '+(g.drills[d[0]]?'ok':'')+'">'+d[1]+'</div>').join('');
+   const dh=DRILLS.map(d=>'<div class="d'+(g.drills[d[0]]?' ok':'')+'">'+d[1]+'</div>').join('');
    if(dh!==this.lastDrill){e.drills.innerHTML=dh;this.lastDrill=dh}
   }
+  let info='';
+  if(Net.inMatch){const rm=ROOM_MODES[Net.roomMode]||ROOM_MODES.onev1;info=rm.name.toUpperCase()+' · ROOM <b>'+esc(Net.roomCode)+'</b>'}
+  else if(g.mode==='classic'){const n=g.creatures.filter(c=>c.alive).length;info='ALIVE <b>'+n+'</b>/'+g.creatures.length}
+  else if(g.mode==='territory')info='TIME <b>'+fmtTime(g.cfg.time-g.t)+'</b>';
+  else if(g.mode==='endless')info='WAVE <b>'+g.wave+'</b> · <b>'+fmtTime(g.t)+'</b>';
+  else info='PRACTICE';
+  e.hInfo.innerHTML=info;
+  const st=g.standings(),byTerr=g.mode==='territory';
+  const bh=st.slice(0,5).map((s,i)=>'<div class="'+(s.me?'me':'')+'"><span>'+(i+1)+'. '+esc(s.name)+'</span><b>'+(byTerr?s.pct.toFixed(1)+'%':fmt(s.val))+'</b></div>').join('');
+  if(bh!==this.lastBoard){e.hBoard.innerHTML=bh;this.lastBoard=bh}
+  const ab=ABILITIES[p.ability];e.abName.textContent=ab.name.toUpperCase();
+  this.setCd(e.bDash,p.dashCd,DASH_CD);this.setCd(e.bAbil,p.abilityCd,ab.cd);
+  const b=g.bannerInfo;
+  if(b){e.banner.classList.remove('hide');e.banner.style.setProperty('--bc',b.col);e.banner.innerHTML='<span>'+b.name+'</span><em>'+Math.ceil(b.t)+'</em><small>'+b.tip+'</small>';e.banner.classList.toggle('pulse',b.phase==='warn')}else e.banner.classList.add('hide');
+  const s=g.status;if(s){e.dyn.classList.remove('hide');e.dyn.style.color=s.col;e.dyn.innerHTML=s.txt+(s.sub?'<small>'+s.sub+'</small>':'')}else e.dyn.classList.add('hide');
+  e.warnFrame.classList.toggle('on',!!(p.alive&&p.dangerTrail));
  }
- toast(txt,kind,ms){
-  const t=document.createElement('div');t.className='toast'+(kind?' '+kind:'');t.textContent=txt;
-  this.el.toasts.appendChild(t);ms=ms||2600;
-  setTimeout(()=>t.classList.add('out'),ms);setTimeout(()=>t.remove(),ms+450);
- }
+ setCd(el,cd,max){const r=cd>0;el.classList.toggle('ready',!r);el.firstElementChild.style.setProperty('--p',(r?cd/max*100:0)+'%')}
+ feed(html){const f=this.el.feed,d=document.createElement('div');d.innerHTML=html;f.appendChild(d);while(f.children.length>4)f.removeChild(f.firstChild);setTimeout(()=>{if(d.parentNode)d.remove()},4500)}
+ toast(txt,cls,ms=3000){const w=this.el.toasts,d=document.createElement('div');d.className='toast'+(cls?' '+cls:'');d.textContent=txt;w.appendChild(d);while(w.children.length>3)w.removeChild(w.firstChild);setTimeout(()=>{d.classList.add('out');setTimeout(()=>d.remove(),420)},ms)}
 }
 
-(function boot(){
- Save.load();
- input=new Input($('cv'));
- game=new Game($('cv'),input);
- ui=new UI();ui.init();
- game.startAttract();ui.showMenu();
- let last=performance.now();
- function frame(now){requestAnimationFrame(frame);const dt=(now-last)/1000;last=now;try{game.tick(dt)}catch(err){console.error(err)}}
- requestAnimationFrame(frame);
- window.addEventListener('resize',()=>game.resize());
-})();
+Save.load();
+const cv=$('cv');input=new Input(cv);game=new Game(cv,input);ui=new UI();ui.init();ui.showMenu();game.startAttract();
+addEventListener('resize',()=>game.resize());
+addEventListener('orientationchange',()=>setTimeout(()=>game.resize(),120));
+document.addEventListener('visibilitychange',()=>{if(document.hidden){input.reset();if(game.state==='playing'&&!game.paused)game.togglePause(true)}});
+let last=performance.now();
+requestAnimationFrame(function loop(now){game.tick((now-last)/1000);last=now;requestAnimationFrame(loop)});
 </script>
 </body>
 </html>
