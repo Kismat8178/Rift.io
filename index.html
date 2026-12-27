@@ -210,7 +210,7 @@ input[type=range]{width:130px;accent-color:var(--cy)}
 </style>
 </head>
 <body>
-<audio src="bgm.mp3" autoplay loop></audio>
+<audio id="bgm" src="bgm.mp3" autoplay loop preload="auto"></audio>
 <div id="app">
 <canvas id="cv"></canvas>
 <div id="warnFrame"></div>
@@ -754,8 +754,9 @@ const Net={
 };
 
 class AudioSys{
- constructor(){this.ctx=null;this.master=null;this.nbuf=null;this.last={}}
+ constructor(){this.ctx=null;this.master=null;this.nbuf=null;this.last={};this.bgm=null}
  init(){
+  this.startBgm();
   if(this.ctx){if(this.ctx.state==='suspended')this.ctx.resume();return}
   try{
    const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
@@ -765,7 +766,30 @@ class AudioSys{
    this.applyVol();
   }catch(e){this.ctx=null}
  }
- applyVol(){if(!this.master)return;const s=Save.data.settings;this.master.gain.value=s.sound?s.vol*0.65:0}
+ startBgm(){
+  const b=this.bgm||$('bgm');
+  if(!b)return;
+  this.bgm=b;
+  const s=(Save&&Save.data&&Save.data.settings)?Save.data.settings:{sound:true,vol:0.7};
+  b.muted=!s.sound;
+  b.volume=s.sound?clamp(s.vol,0,1):0;
+  if(s.sound&&b.paused){
+   const p=b.play();
+   if(p&&p.catch)p.catch(()=>{});
+  }
+ }
+ applyVol(){
+  const s=(Save&&Save.data&&Save.data.settings)?Save.data.settings:{sound:true,vol:0.7};
+  if(this.master)this.master.gain.value=s.sound?s.vol*0.65:0;
+  const b=this.bgm||$('bgm');
+  if(b){
+   this.bgm=b;
+   b.muted=!s.sound;
+   b.volume=s.sound?clamp(s.vol,0,1):0;
+   if(s.sound&&b.paused){const p=b.play();if(p&&p.catch)p.catch(()=>{})}
+   else if(!s.sound&&!b.paused)b.pause();
+  }
+ }
  can(k,gap){const n=performance.now();if(this.last[k]&&n-this.last[k]<gap)return false;this.last[k]=n;return true}
  tone(f,d,type='sine',v=0.15,slide=1,delay=0){
   if(!this.ctx||!Save.data.settings.sound)return;
@@ -813,11 +837,16 @@ class Input{
   this.keys=Object.create(null);this.joy={on:false,id:-1,sx:0,sy:0,x:0,y:0};this.mouse={x:0,y:0,down:false,has:false};
   this.dashBuf=0;this.abil=false;this.swap=false;this.touchMode=(navigator.maxTouchPoints||0)>0&&!matchMedia('(pointer:fine)').matches;
   this.base=$('joyBase');this.knob=$('joyKnob');this.cv=cv;this.R=54;
+  const unlock=()=>Sfx.init();
+  window.addEventListener('pointerdown',unlock,{capture:true,passive:true});
+  window.addEventListener('touchstart',unlock,{capture:true,passive:true});
+  window.addEventListener('click',unlock,{capture:true,passive:true});
   const kd=e=>{
+   Sfx.init();
    if(e.target&&e.target.tagName==='INPUT')return;
    const c=e.code;
    if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(c)&&game&&game.state==='playing')e.preventDefault();
-   if(c==='Space'){if(!e.repeat)this.dashBuf=0.16;Sfx.init();const ae=document.activeElement;if(ae&&ae.tagName==='BUTTON')ae.blur()}
+   if(c==='Space'){if(!e.repeat)this.dashBuf=0.16;const ae=document.activeElement;if(ae&&ae.tagName==='BUTTON')ae.blur()}
    else if(c==='KeyE'||c==='ShiftLeft'||c==='ShiftRight'){if(!e.repeat)this.abil=true}
    else if(c==='KeyQ'){if(!e.repeat)this.swap=true}
    else if(c==='Escape'||c==='KeyP'){if(!e.repeat&&ui)ui.escape()}
@@ -1684,7 +1713,7 @@ class Game{
   }else if(c.wasOut){c.wasOut=false;this.completeCapture(c)}
   {
    const cx=cellOf(c.x),cy=cellOf(c.y);let mk=0;
-   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const gx=cx+dx,gy=cy+dy;if(gx>=0&&gy>=0&&x<GN&&gy<GN)mk|=T.trail[gy*GN+gx]}
+   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const gx=cx+dx,gy=cy+dy;if(gx>=0&&gy>=0&&gx<GN&&gy<GN)mk|=T.trail[gy*GN+gx]}
    mk&=~(1<<c.id);
    if(mk){for(let i=0;i<this.creatures.length;i++){const o=this.creatures[i];if(o===c||!o.alive||!((mk>>o.id)&1)||o.trail.length<4)continue;if(this.touchesTrail(c,o))this.cutTrail(c,o)}}
   }
@@ -2608,6 +2637,7 @@ input=new Input(cv);
 ui=new UI();
 game=new Game(cv,input);
 ui.init();
+Sfx.startBgm();
 game.startAttract();
 ui.showMenu();
 window.addEventListener('resize',()=>game.resize());
@@ -2621,3 +2651,4 @@ requestAnimationFrame(loop);
 </script>
 </body>
 </html>
+  
