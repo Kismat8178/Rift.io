@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -209,6 +210,7 @@ input[type=range]{width:130px;accent-color:var(--cy)}
 </style>
 </head>
 <body>
+<audio src="bgm.mp3" autoplay loop></audio>
 <div id="app">
 <canvas id="cv"></canvas>
 <div id="warnFrame"></div>
@@ -1682,7 +1684,7 @@ class Game{
   }else if(c.wasOut){c.wasOut=false;this.completeCapture(c)}
   {
    const cx=cellOf(c.x),cy=cellOf(c.y);let mk=0;
-   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const gx=cx+dx,gy=cy+dy;if(gx>=0&&gy>=0&&gx<GN&&gy<GN)mk|=T.trail[gy*GN+gx]}
+   for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const gx=cx+dx,gy=cy+dy;if(gx>=0&&gy>=0&&x<GN&&gy<GN)mk|=T.trail[gy*GN+gx]}
    mk&=~(1<<c.id);
    if(mk){for(let i=0;i<this.creatures.length;i++){const o=this.creatures[i];if(o===c||!o.alive||!((mk>>o.id)&1)||o.trail.length<4)continue;if(this.touchesTrail(c,o))this.cutTrail(c,o)}}
   }
